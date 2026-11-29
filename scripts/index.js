@@ -72,7 +72,7 @@ async function syncStats() {
 
     const command = new PutObjectCommand({
       Bucket: BUCKET_NAME,
-      Key: 'stats.json',
+      Key: 'data/stats.json',
       Body: JSON.stringify(payload, null, 2),
       ContentType: 'application/json',
       CacheControl: 'max-age=300'
