@@ -10,14 +10,15 @@ A collection of scripts to install, maintain, and monitor a Minecraft Java serve
 | [`scripts/reset-world.sh`](#reset-the-world) | Backs up and regenerates the world, optionally with a given seed | `sudo` |
 | [`scripts/upgrade-mods.sh`](#upgrade-to-fabric-and-install-mods) | Converts the vanilla server to Fabric and downloads mods from Modrinth | `sudo` |
 | [`scripts/auto-shutdown.sh`](#auto-shutdown-when-the-server-is-idle) | Stops the server and powers off the instance after 30 minutes without players | `root` (cron) |
-| [`scripts/index.js`](#sync-player-stats-to-s3) | Uploads player statistics to an S3 bucket as `stats.json` | `ec2-user` (cron) |
+| [`scripts/server-stats.js`](#sync-player-stats-to-s3) | Uploads player statistics to an S3 bucket as `stats.json` | `ec2-user` (cron) |
+| [`scripts/server-status.js`](#sync-server-status-to-s3) | Uploads the Minecraft server's live status and online players to S3 | `ec2-user` (cron) |
 
 ## Requirements
 
 - An Amazon Linux 2023 EC2 instance with `sudo` access. The server defaults to 3 GB of RAM (`-Xmx3G`), so use an instance with at least 4 GB.
 - A security group rule that allows inbound TCP traffic on port `25565`.
 - Git, to clone this repository.
-- For the stats sync only: Node.js, an S3 bucket, and an IAM role attached to the instance.
+- For the stats sync and server status scripts: Node.js, an S3 bucket, and an IAM role attached to the instance.
 
 ## Getting started
 
@@ -215,7 +216,7 @@ sudo journalctl | grep "Minecraft Auto-Shutdown"
 
 ## Sync player stats to S3
 
-`scripts/index.js` reads the player statistics from the server, combines them with the player names in `usercache.json`, and uploads the result to an S3 bucket as `stats.json`.
+`scripts/server-stats.js` reads the player statistics from the server, combines them with the player names in `usercache.json`, and uploads the result to an S3 bucket as `stats.json`.
 
 For each JSON file in `<MC_DIR>/world/stats`, it collects every stat category and metric (with the `minecraft:` prefix removed). The uploaded JSON has this shape:
 
@@ -279,7 +280,7 @@ In an interactive SSH session NVM is already loaded, so the quickest test is to 
 
 ```bash
 cd /home/ec2-user/ec2-minecraft-scripts
-node --env-file=.env scripts/index.js
+node --env-file=.env scripts/server-stats.js
 ```
 
 Without `--env-file`, the variables are not loaded and the script does not know which server directory or bucket to use.
@@ -289,7 +290,7 @@ With Node.js 20.6.0 or later, using absolute paths (the same form the cron job u
 ```bash
 /home/ec2-user/.nvm/versions/node/vXX.XX.X/bin/node \
   --env-file=/home/ec2-user/ec2-minecraft-scripts/.env \
-  /home/ec2-user/ec2-minecraft-scripts/scripts/index.js
+  /home/ec2-user/ec2-minecraft-scripts/scripts/server-stats.js
 ```
 
 With an older version, load the variables from the shell first:
@@ -297,7 +298,7 @@ With an older version, load the variables from the shell first:
 ```bash
 cd /home/ec2-user/ec2-minecraft-scripts
 set -a; . ./.env; set +a
-/home/ec2-user/.nvm/versions/node/vXX.XX.X/bin/node ./scripts/index.js
+/home/ec2-user/.nvm/versions/node/vXX.XX.X/bin/node ./scripts/server-stats.js
 ```
 
 On success, it prints `Full stats uploaded successfully.` and `stats.json` is uploaded or replaced at the root of the bucket. Errors are printed to the output and the script exits with a non-zero code.
@@ -307,13 +308,13 @@ On success, it prints `Full stats uploaded successfully.` and `stats.json` is up
 Open the `ec2-user` crontab with `crontab -e` and add a line like this to sync every 15 minutes:
 
 ```cron
-*/15 * * * * /home/ec2-user/.nvm/versions/node/vXX.XX.X/bin/node --env-file=/home/ec2-user/ec2-minecraft-scripts/.env /home/ec2-user/ec2-minecraft-scripts/scripts/index.js >> /home/ec2-user/ec2-minecraft-scripts/sync.log 2>&1
+*/15 * * * * /home/ec2-user/.nvm/versions/node/vXX.XX.X/bin/node --env-file=/home/ec2-user/ec2-minecraft-scripts/.env /home/ec2-user/ec2-minecraft-scripts/scripts/server-stats.js >> /home/ec2-user/ec2-minecraft-scripts/sync.log 2>&1
 ```
 
 For Node.js older than 20.6.0, source the `.env` file in the command instead:
 
 ```cron
-*/15 * * * * set -a; . /home/ec2-user/ec2-minecraft-scripts/.env && set +a && /home/ec2-user/.nvm/versions/node/vXX.XX.X/bin/node /home/ec2-user/ec2-minecraft-scripts/scripts/index.js >> /home/ec2-user/ec2-minecraft-scripts/sync.log 2>&1
+*/15 * * * * set -a; . /home/ec2-user/ec2-minecraft-scripts/.env && set +a && /home/ec2-user/.nvm/versions/node/vXX.XX.X/bin/node /home/ec2-user/ec2-minecraft-scripts/scripts/server-stats.js >> /home/ec2-user/ec2-minecraft-scripts/sync.log 2>&1
 ```
 
 Cron runs with a limited environment, so use absolute paths everywhere. The script runs once and exits; check `sync.log` if a scheduled run fails. On Amazon Linux 2023, make sure the cron service is running:
@@ -325,7 +326,7 @@ sudo systemctl enable --now crond
 Common mistakes with the cron line:
 
 - Edit the crontab of `ec2-user` (`crontab -e`, **without** `sudo`). Root's crontab (`sudo crontab -e`) is only for `auto-shutdown.sh`.
-- The whole entry is a single line, with a space between the `.env` path and the `index.js` path.
+- The whole entry is a single line, with a space between the `.env` path and the `server-stats.js` path.
 - Paste it inside `crontab -e`, never directly into the terminal: bash would try to run it.
 - Use your real Node.js path instead of `vXX.XX.X`.
 
@@ -359,11 +360,63 @@ To test the cron job quickly, temporarily use `*/2 * * * *`, check `sync.log`, a
 | Message in `sync.log` or terminal | Likely cause |
 | --- | --- |
 | `No such file or directory` for the `node` path | The `vXX.XX.X` placeholder was not replaced, or the version is wrong. Check with `nvm which current`. |
-| `.../.env/home/...: not found` | The space between the `.env` path and the `index.js` path is missing. |
+| `.../.env/home/...: not found` | The space between the `.env` path and the `server-stats.js` path is missing. |
 | `ENOENT ... usercache.json` | `MC_DIR` is missing or wrong in `.env` (use `/opt/minecraft/server`), or `.env` was not loaded with `--env-file`. |
 | `EACCES: permission denied` | `ec2-user` cannot read the server files, which belong to `minecraft`. Check with `ls -ld /opt/minecraft/server /opt/minecraft/server/world/stats`. |
 | `AccessDenied` | The instance role lacks `s3:PutObject` on `stats.json`, or `S3_BUCKET` / `AWS_REGION` are wrong. |
 | `Could not load credentials` | No IAM role is attached to the instance. |
+
+## Sync server status to S3
+
+`scripts/server-status.js` queries the Minecraft Java server and uploads its live status to `data/status.json` in the configured S3 bucket. The JSON includes whether the server is online, the current and maximum player counts, the online player names and UUIDs, the server version, the MOTD, and an `updatedAt` timestamp. The object is overwritten on each run and cached for up to 60 seconds.
+
+If the server is stopped or cannot be reached at `MC_HOST` and `MC_PORT`, the script reports it as offline and still uploads a status JSON. This is separate from upload failures, which are printed as errors.
+
+### Configure
+
+The script uses the following variables from `.env`:
+
+| Variable | Purpose |
+| --- | --- |
+| `MC_HOST` | Hostname or IP address of the Minecraft server. Use `127.0.0.1` if it runs on this EC2 instance. |
+| `MC_PORT` | Minecraft Java server port, usually `25565`. |
+| `S3_BUCKET` | Name of the destination S3 bucket. |
+| `AWS_REGION` | AWS region of the S3 bucket. |
+
+Set the EC2 instance's IAM role to allow `s3:PutObject` on `arn:aws:s3:::YOUR_BUCKET_NAME/data/status.json`. Do not add AWS access keys to `.env`; the AWS SDK uses the instance role.
+
+### Run once manually
+
+From the repository directory, run the script with the same `.env` used for the stats sync:
+
+```bash
+cd /home/ec2-user/ec2-minecraft-scripts
+node --env-file=.env scripts/server-status.js
+```
+
+For cron, use the absolute Node.js path found with `nvm which current` and the absolute paths to the `.env` file and script:
+
+```bash
+/home/ec2-user/.nvm/versions/node/vXX.XX.X/bin/node \
+  --env-file=/home/ec2-user/ec2-minecraft-scripts/.env \
+  /home/ec2-user/ec2-minecraft-scripts/scripts/server-status.js
+```
+
+Replace `vXX.XX.X` with the installed Node.js version. The `--env-file` option requires Node.js 20.6.0 or later.
+
+### Run automatically with cron
+
+To refresh the server status every minute, open the `ec2-user` crontab with `crontab -e` and add this as a single line:
+
+```cron
+* * * * * /home/ec2-user/.nvm/versions/node/vXX.XX.X/bin/node --env-file=/home/ec2-user/ec2-minecraft-scripts/.env /home/ec2-user/ec2-minecraft-scripts/scripts/server-status.js >> /home/ec2-user/ec2-minecraft-scripts/server-status.log 2>&1
+```
+
+Use the actual Node.js version directory. Confirm cron is running with `sudo systemctl enable --now crond`. Check the job output with:
+
+```bash
+tail -n 20 /home/ec2-user/ec2-minecraft-scripts/server-status.log
+```
 
 ## Logs and useful commands
 
@@ -372,8 +425,9 @@ To test the cron job quickly, temporarily use `*/2 * * * *`, check `sync.log`, a
 | Minecraft server log | `sudo journalctl -u minecraft -f` |
 | Server service status | `sudo systemctl status minecraft` |
 | Stats sync runs | `tail -f /home/ec2-user/ec2-minecraft-scripts/sync.log` |
+| Server status sync runs | `tail -f /home/ec2-user/ec2-minecraft-scripts/server-status.log` |
 | Cron launched the stats job | `sudo journalctl -u crond --since "10 minutes ago" \| grep ec2-user` |
-| Your crontabs | `crontab -l` (`ec2-user`, stats) and `sudo crontab -l` (root, auto-shutdown) |
+| Your crontabs | `crontab -l` (`ec2-user`, stats and status) and `sudo crontab -l` (root, auto-shutdown) |
 | Auto-shutdown idle counter | `cat /tmp/mc_idle_count` |
 | Auto-shutdown triggered a shutdown | `sudo journalctl \| grep "Minecraft Auto-Shutdown"` |
 | World backups | `ls -lh /opt/minecraft/backups` |
