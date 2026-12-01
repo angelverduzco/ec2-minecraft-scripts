@@ -8,6 +8,7 @@ A collection of scripts to install, maintain, and monitor a Minecraft Java serve
 | --- | --- | --- |
 | [`scripts/install-server.sh`](#install-the-server) | Installs Java 21 and a vanilla Minecraft server as a `systemd` service | `sudo` |
 | [`scripts/reset-world.sh`](#reset-the-world) | Backs up and regenerates the world, optionally with a given seed | `sudo` |
+| [`scripts/backups.sh`](#backups) | Creates, lists, and restores backups of the whole server directory, with optional S3 copy | `sudo` |
 | [`scripts/upgrade-mods.sh`](#upgrade-to-fabric-and-install-mods) | Converts the vanilla server to Fabric and downloads mods from Modrinth | `sudo` |
 | [`scripts/auto-shutdown.sh`](#auto-shutdown-when-the-server-is-idle) | Stops the server and powers off the instance after 30 minutes without players | `root` (cron) |
 | [`scripts/server-stats.js`](#sync-player-stats-to-s3) | Uploads player statistics to an S3 bucket as `stats.json` | `ec2-user` (cron) |
@@ -109,6 +110,51 @@ After the server starts, run `/seed` in game to confirm it matches the previous 
 ### Effect on player stats
 
 The reset deletes `world/stats`, which is where the stats sync reads from. On its next run, the sync overwrites `stats.json` in S3 with the players of the new world only, so the previous history disappears from anything that reads that file. The backup in `/opt/minecraft/backups` still contains the old stats files, so copy `stats.json` from the bucket first if you want to keep it.
+
+## Backups
+
+`scripts/backups.sh` backs up the whole server directory (`/opt/minecraft/server`: world, mods, configs) to `/opt/minecraft/backups/server_<YYYYMMDD_HHMMSS>.tar.gz`. The `logs` and `crash-reports` folders are excluded. These backups are separate from the world-only backups made by `reset-world.sh`.
+
+```bash
+sudo ./scripts/backups.sh create              # create a backup
+sudo ./scripts/backups.sh list                # list backups and free disk space
+sudo ./scripts/backups.sh restore <file>      # roll back to a backup
+```
+
+How it works:
+
+- **`create`** stops the server with `systemctl stop` (so the world is saved cleanly), checks that free disk space is at least twice the server size, creates the archive, verifies it with `tar tzf`, deletes all but the newest `KEEP_BACKUPS` (default 5), and starts the server again. It only restarts the server if it was running beforehand, and waits up to `BOOT_TIMEOUT` seconds for the `Done` line in the log.
+- **`restore`** verifies the archive, stops the server, moves the current directory to `/opt/minecraft/server.broken_<timestamp>`, extracts the backup, fixes ownership, and starts the server. If extraction fails, the previous state is put back. Delete the `.broken_*` directory once you have confirmed the restored server works.
+
+Backup files are readable by root only, because they can include `server.properties` secrets such as the RCON password.
+
+### Copy backups to S3 (optional)
+
+The bucket name is not stored in the repository. Pass it as an environment variable; if it is not set, backups stay local only:
+
+```bash
+sudo S3_BUCKET=your-bucket-name ./scripts/backups.sh create
+```
+
+Each backup is uploaded to `s3://your-bucket-name/minecraft/`. The bucket can be created before the instance exists, but the instance role needs permission to write to it. The role used for the stats sync only allows `stats.json`, so add:
+
+```json
+{
+  "Effect": "Allow",
+  "Action": "s3:PutObject",
+  "Resource": "arn:aws:s3:::YOUR_BUCKET_NAME/minecraft/*"
+}
+```
+
+If the upload fails (for example `AccessDenied`), the script prints a warning and keeps the local backup. S3 copies are not rotated; delete old ones manually or with a bucket lifecycle rule.
+
+To run a daily backup from root's cron (`sudo crontab -e`):
+
+```cron
+0 5 * * * S3_BUCKET=your-bucket-name /home/ec2-user/ec2-minecraft-scripts/scripts/backups.sh create >> /var/log/mc-backup.log 2>&1
+```
+
+The server is offline while the backup runs. Avoid scheduling it close to the auto-shutdown check, and note that it will not start a server that was already stopped.
 
 ## Upgrade to Fabric and install mods
 
@@ -430,7 +476,7 @@ tail -n 20 /home/ec2-user/ec2-minecraft-scripts/server-status.log
 | Your crontabs | `crontab -l` (`ec2-user`, stats and status) and `sudo crontab -l` (root, auto-shutdown) |
 | Auto-shutdown idle counter | `cat /tmp/mc_idle_count` |
 | Auto-shutdown triggered a shutdown | `sudo journalctl \| grep "Minecraft Auto-Shutdown"` |
-| World backups | `ls -lh /opt/minecraft/backups` |
+| World and server backups | `sudo ./scripts/backups.sh list` or `ls -lh /opt/minecraft/backups` |
 
 ## Updating the scripts
 
