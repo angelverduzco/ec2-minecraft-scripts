@@ -10,7 +10,7 @@ A collection of scripts to install, maintain, and monitor a Minecraft Java serve
 | [`scripts/reset-world.sh`](#reset-the-world) | Backs up and regenerates the world, optionally with a given seed | `sudo` |
 | [`scripts/backups.sh`](#backups) | Creates, lists, and restores backups of the whole server directory, with optional S3 copy | `sudo` |
 | [`scripts/install-fabric.sh`](#install-fabric-and-initial-mods) | One-time conversion of the vanilla server to Fabric, plus an initial set of mods from Modrinth | `sudo` |
-| [`scripts/mods.sh`](#manage-mods) | Day-to-day mod manager: adds mods (with backup), lists them, and builds a client mod pack | `sudo` |
+| [`scripts/mods.sh`](#add-and-manage-mods) | Day-to-day mod manager: adds mods (with backup), lists them, and builds a client mod pack | `sudo` |
 | [`scripts/auto-shutdown.sh`](#auto-shutdown-when-the-server-is-idle) | Stops the server and powers off the instance after 30 minutes without players | `root` (cron) |
 | [`scripts/server-stats.js`](#sync-player-stats-to-s3) | Uploads player statistics to an S3 bucket as `stats.json` | `ec2-user` (cron) |
 | [`scripts/server-status.js`](#sync-server-status-to-s3) | Uploads the Minecraft server's live status and online players to S3 | `ec2-user` (cron) |
@@ -174,17 +174,52 @@ Edit the configuration block at the top of the script before running it:
 sudo ./scripts/install-fabric.sh
 ```
 
-Clients need the same mods and the Fabric loader to join a modded server. Back up the world before running this script, and review the output for skipped mods. Run it once; to add more mods later, use [`mods.sh`](#manage-mods).
+Clients need the same mods and the Fabric loader to join a modded server. Back up the world before running this script, and review the output for skipped mods. Run it once; to add more mods later, use [`mods.sh`](#add-and-manage-mods).
 
-## Manage mods
+## Add and manage mods
 
-`scripts/mods.sh` manages mods on a server that already runs Fabric (run [`install-fabric.sh`](#install-fabric-and-initial-mods) first). It needs `backups.sh` in the same folder. The Minecraft version is set by `MC_VERSION` at the top of the script; keep it equal to the one in `install-fabric.sh`.
+`scripts/mods.sh` adds and manages mods on a server that already runs Fabric (run [`install-fabric.sh`](#install-fabric-and-initial-mods) first). It needs `backups.sh` in the same folder. The Minecraft version is set by `MC_VERSION` at the top of the script; keep it equal to the one in `install-fabric.sh`.
 
 ```bash
 sudo ./scripts/mods.sh add <mod> [<mod> ...]    # backup + install mods + restart
 sudo ./scripts/mods.sh list                     # installed mods, sizes, and memory
 sudo ./scripts/mods.sh clientpack               # zip of the mods for the players
 ```
+
+### Add a mod, step by step
+
+1. Find the mod on [Modrinth](https://modrinth.com/mods) and check that it supports **Fabric** and your `MC_VERSION`. The slug is the last part of its URL (`modrinth.com/mod/waystones` -> `waystones`).
+2. Warn your players: the server restarts and is offline for a few minutes (backup, download, boot).
+3. Run `add` with the slug or the name:
+
+   ```bash
+   cd /home/ec2-user/ec2-minecraft-scripts
+   sudo ./scripts/mods.sh add waystones                 # one mod by slug
+   sudo ./scripts/mods.sh add "Just Enough Items"       # by name (quote names with spaces)
+   sudo ./scripts/mods.sh add waystones chatimage       # several at once
+   ```
+
+4. Read the output. `+` means installed, `=` already installed, `-` client-only (skipped), and `!` an error such as a mod with no Fabric build for your version. The script ends with the list of new jars and waits for the server to log `Done`.
+5. Make sure the server is healthy: `sudo journalctl -u minecraft -n 50 --no-pager`. If it crashed, roll back (see below).
+6. If the mod must also be installed on the client (most content mods are), generate the pack for your players:
+
+   ```bash
+   sudo ./scripts/mods.sh clientpack
+   ```
+
+#### Mods that are not on Modrinth
+
+Download the `.jar` (for example from CurseForge) and pass it by path or URL:
+
+```bash
+scp -i YOUR_KEY.pem my-mod.jar ec2-user@SERVER_IP:/home/ec2-user/      # from your PC
+sudo ./scripts/mods.sh add /home/ec2-user/my-mod.jar                    # local jar
+sudo ./scripts/mods.sh add https://example.com/my-mod.jar               # or a direct URL
+```
+
+Jars added this way are not scanned for dependencies; install any required ones yourself. Only use sources you trust.
+
+#### Reference
 
 `<mod>` can be:
 
