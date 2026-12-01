@@ -1,6 +1,6 @@
 #!/bin/bash
 # Converts an already installed vanilla server (/opt/minecraft/server) to Fabric + mods.
-# Usage:  sudo ./upgrade-mods.sh
+# Usage:  sudo ./install-fabric.sh
 
 # ============================ CONFIGURATION ============================
 MC_VERSION="1.21.1"      # Must match your current world's version (or the one you want if you are going to wipe it)

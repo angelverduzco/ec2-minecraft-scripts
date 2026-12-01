@@ -11,10 +11,13 @@ A collection of scripts that automate actions on a Minecraft Java server. The ta
 
 ## Layout
 
-- `scripts/index.js`: Node.js (ESM) script. Reads player stats from `<MC_DIR>/world/stats` and `usercache.json`, then uploads a consolidated `stats.json` to S3. Configured via `MC_DIR`, `S3_BUCKET`, `AWS_REGION` (see `.env.template`). Meant to run from cron.
+- `scripts/server-status.js`: Node.js (ESM) script. Queries the Minecraft server and uploads its live status to `data/status.json` in S3. Configured via `MC_HOST`, `MC_PORT`, `S3_BUCKET`, `AWS_REGION`.
+- `scripts/server-stats.js`: Node.js (ESM) script. Reads player stats from `<MC_DIR>/world/stats` and `usercache.json`, then uploads a consolidated `stats.json` to S3. Configured via `MC_DIR`, `S3_BUCKET`, `AWS_REGION` (see `.env.template`). Meant to run from cron.
 - `scripts/install-server.sh`: Installs Corretto 21, downloads the server jar, creates the `minecraft` user, and sets up the `minecraft.service` systemd unit.
 - `scripts/reset-world.sh`: Stops the server, backs up the world to `/opt/minecraft/backups`, deletes it, optionally sets a seed, and restarts.
-- `scripts/upgrade-mods.sh`: Mod upgrade automation.
+- `scripts/backups.sh`: `create|list|restore` full backups of `/opt/minecraft/server` to `/opt/minecraft/backups` (keeps the newest 5). Optional S3 copy via the `S3_BUCKET` env var (never hardcode the bucket).
+- `scripts/install-fabric.sh`: One-time conversion of the vanilla server to Fabric, plus an initial mod list from Modrinth.
+- `scripts/mods.sh`: Day-to-day mod manager (`add|list|clientpack`). `add` runs `backups.sh create` first, so both must stay in the same folder.
 - `scripts/auto-shutdown.sh`: Run from root's cron (every 10 min). After `MAX_CHECKS` (3) consecutive checks with no connections on port 25565 (30 min), stops `minecraft.service` and powers off the instance. Installed to `/usr/local/bin/mc-auto-shutdown.sh`.
 - `README.md`: Setup and usage instructions for the stats sync (EC2, NVM, cron, IAM).
 
@@ -23,7 +26,7 @@ Server conventions used by the shell scripts: server files live in `/opt/minecra
 ## Commands
 
 - Install deps: `pnpm install` (a `pnpm-lock.yaml` is committed; keep it in sync). The README uses `npm install --omit=dev` on the EC2 instance.
-- Run the stats script locally: `node --env-file=.env scripts/index.js` (Node 20.6+).
+- Run the stats script locally: `node --env-file=.env scripts/server-stats.js` (Node 20.6+).
 - There are no tests yet. Validate shell scripts with `bash -n <file>` and `shellcheck <file>` when available.
 
 ## Best practices

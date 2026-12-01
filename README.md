@@ -9,7 +9,8 @@ A collection of scripts to install, maintain, and monitor a Minecraft Java serve
 | [`scripts/install-server.sh`](#install-the-server) | Installs Java 21 and a vanilla Minecraft server as a `systemd` service | `sudo` |
 | [`scripts/reset-world.sh`](#reset-the-world) | Backs up and regenerates the world, optionally with a given seed | `sudo` |
 | [`scripts/backups.sh`](#backups) | Creates, lists, and restores backups of the whole server directory, with optional S3 copy | `sudo` |
-| [`scripts/upgrade-mods.sh`](#upgrade-to-fabric-and-install-mods) | Converts the vanilla server to Fabric and downloads mods from Modrinth | `sudo` |
+| [`scripts/install-fabric.sh`](#install-fabric-and-initial-mods) | One-time conversion of the vanilla server to Fabric, plus an initial set of mods from Modrinth | `sudo` |
+| [`scripts/mods.sh`](#manage-mods) | Day-to-day mod manager: adds mods (with backup), lists them, and builds a client mod pack | `sudo` |
 | [`scripts/auto-shutdown.sh`](#auto-shutdown-when-the-server-is-idle) | Stops the server and powers off the instance after 30 minutes without players | `root` (cron) |
 | [`scripts/server-stats.js`](#sync-player-stats-to-s3) | Uploads player statistics to an S3 bucket as `stats.json` | `ec2-user` (cron) |
 | [`scripts/server-status.js`](#sync-server-status-to-s3) | Uploads the Minecraft server's live status and online players to S3 | `ec2-user` (cron) |
@@ -156,9 +157,9 @@ To run a daily backup from root's cron (`sudo crontab -e`):
 
 The server is offline while the backup runs. Avoid scheduling it close to the auto-shutdown check, and note that it will not start a server that was already stopped.
 
-## Upgrade to Fabric and install mods
+## Install Fabric and initial mods
 
-`scripts/upgrade-mods.sh` converts an already installed vanilla server to [Fabric](https://fabricmc.net/) and downloads the mods listed in the script, plus their required dependencies, from [Modrinth](https://modrinth.com/). The Fabric jar replaces `server.jar`, so the `start` script and the `systemd` service do not change. The original jar is kept as `server.vanilla.jar.bak`.
+`scripts/install-fabric.sh` converts an already installed vanilla server to [Fabric](https://fabricmc.net/) and downloads the mods listed in the script, plus their required dependencies, from [Modrinth](https://modrinth.com/). The Fabric jar replaces `server.jar`, so the `start` script and the `systemd` service do not change. The original jar is kept as `server.vanilla.jar.bak`.
 
 Edit the configuration block at the top of the script before running it:
 
@@ -170,10 +171,40 @@ Edit the configuration block at the top of the script before running it:
 | `MODS` | List of mod names to look up on Modrinth. Mods without a Fabric build for `MC_VERSION` are skipped with a warning. |
 
 ```bash
-sudo ./scripts/upgrade-mods.sh
+sudo ./scripts/install-fabric.sh
 ```
 
-Clients need the same mods and the Fabric loader to join a modded server. Back up the world before running this script, and review the output for skipped mods.
+Clients need the same mods and the Fabric loader to join a modded server. Back up the world before running this script, and review the output for skipped mods. Run it once; to add more mods later, use [`mods.sh`](#manage-mods).
+
+## Manage mods
+
+`scripts/mods.sh` manages mods on a server that already runs Fabric (run [`install-fabric.sh`](#install-fabric-and-initial-mods) first). It needs `backups.sh` in the same folder. The Minecraft version is set by `MC_VERSION` at the top of the script; keep it equal to the one in `install-fabric.sh`.
+
+```bash
+sudo ./scripts/mods.sh add <mod> [<mod> ...]    # backup + install mods + restart
+sudo ./scripts/mods.sh list                     # installed mods, sizes, and memory
+sudo ./scripts/mods.sh clientpack               # zip of the mods for the players
+```
+
+`<mod>` can be:
+
+| Form | Example |
+| --- | --- |
+| Modrinth slug | `chatimage` |
+| Name (searched on Modrinth) | `"Sophisticated Backpacks"` |
+| Local `.jar` | `/home/ec2-user/my-mod.jar` |
+| Direct URL to a `.jar` | `https://example.com/mod.jar` |
+
+How `add` works:
+
+1. Stops the server and creates a full backup with [`backups.sh create`](#backups). If the backup fails, nothing is installed and the server is started again.
+2. Detects which mods are already installed (by file hash) to avoid duplicate jars.
+3. Downloads each mod and its required dependencies from Modrinth. Client-only mods are skipped, and mods without a Fabric build for `MC_VERSION` are reported and skipped.
+4. Fixes ownership, prints the new jars, and starts the server (waiting up to `BOOT_TIMEOUT` seconds for the `Done` line in the log).
+
+If the server fails to start after a change, roll back with `sudo ./scripts/backups.sh list` and `sudo ./scripts/backups.sh restore <file>`.
+
+`clientpack` writes `/opt/minecraft/client-mods_<YYYYMMDD>.zip` with every jar in `mods/`. Download it with `scp`, and have players replace the `mods` folder of their instance with its contents.
 
 ## Auto-shutdown when the server is idle
 
@@ -490,7 +521,7 @@ The next cron run uses the updated stats script. No Minecraft server restart is 
 
 ## Safety notes
 
-- `reset-world.sh` and `upgrade-mods.sh` (with `WIPE_WORLD="yes"`) delete the current world. Both save a backup first, but confirm it exists before relying on it, and keep copies off the instance (for example in S3).
+- `reset-world.sh` and `install-fabric.sh` (with `WIPE_WORLD="yes"`) delete the current world. Both save a backup first, but confirm it exists before relying on it, and keep copies off the instance (for example in S3).
 - `auto-shutdown.sh` powers off the machine. Do not run it by hand while you are working on the server, and remove its cron entry if you need the instance to stay up (for example during maintenance).
 - Try changes on a throwaway instance or a copy of the world before running them on the production server.
 - Only download server jars and mods from official sources over HTTPS.
