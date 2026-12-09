@@ -23,7 +23,11 @@ die() { echo "ERROR: $*" >&2; exit 1; }
 [ -f "$SERVER_DIR/server.jar" ] || die "$SERVER_DIR/server.jar does not exist; run install-server.sh first"
 [ -f "$MODS_SCRIPT" ] || die "Missing $MODS_SCRIPT (keep it next to this script)"
 
-dnf install -y jq wget curl >/dev/null
+# Install only what is missing. Amazon Linux 2023 ships curl-minimal, and asking dnf for "curl"
+# conflicts with it.
+for c in curl jq wget; do
+  command -v "$c" >/dev/null || dnf install -y "$c" >/dev/null
+done
 
 WAS_RUNNING=0
 if systemctl is-active --quiet "$SERVICE"; then WAS_RUNNING=1; fi
