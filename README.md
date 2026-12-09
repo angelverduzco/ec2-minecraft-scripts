@@ -13,7 +13,7 @@ A collection of scripts to install, maintain, and monitor a Minecraft Java serve
 | [`scripts/mods.sh`](#add-and-manage-mods) | Day-to-day mod manager: adds mods (with backup), lists them, and builds a client mod pack | `sudo` |
 | [`scripts/auto-shutdown.sh`](#auto-shutdown-when-the-server-is-idle) | Stops the server and powers off the instance after 30 minutes without players | `root` (cron) |
 | [`scripts/server-stats.js`](#sync-player-stats-to-s3) | Uploads player statistics to an S3 bucket as `stats.json` | `ec2-user` (cron) |
-| [`scripts/server-status.js`](#sync-server-status-to-s3) | Uploads the Minecraft server's live status and online players to S3 | `ec2-user` (cron) |
+| [`scripts/server-status.js`](#sync-server-status-to-s3) | Queries the Minecraft server directly over TCP and uploads its live status and online players to S3 | `ec2-user` (cron) |
 
 ## Requirements
 
@@ -480,9 +480,30 @@ To test the cron job quickly, temporarily use `*/2 * * * *`, check `sync.log`, a
 
 ## Sync server status to S3
 
-`scripts/server-status.js` queries the Minecraft Java server and uploads its live status to `data/status.json` in the configured S3 bucket. The JSON includes whether the server is online, the current and maximum player counts, the online player names and UUIDs, the server version, the MOTD, and an `updatedAt` timestamp. The object is overwritten on each run and cached for up to 60 seconds.
+`scripts/server-status.js` queries the Minecraft Java server directly over TCP using the Minecraft status protocol. It does not use `node-mcstatus` or an external status API. The script uploads the live status to `data/status.json` by default in the configured S3 bucket. The JSON includes whether the server is online, the current and maximum player counts, the online player names and UUIDs, the server version, the MOTD, and an `updatedAt` timestamp. The object is overwritten on each run and cached for up to 60 seconds.
 
-If the server is stopped or cannot be reached at `MC_HOST` and `MC_PORT`, the script reports it as offline and still uploads a status JSON. This is separate from upload failures, which are printed as errors.
+The direct TCP query has a 3-second timeout. If the server is stopped or cannot be reached at `MC_HOST` and `MC_PORT`, the script logs the connection error, reports it as offline, and still uploads a status JSON with zero players and an empty MOTD. This is separate from upload failures, which are printed as errors and cause the script to exit with a non-zero status.
+
+For an online server, the uploaded JSON has this shape:
+
+```json
+{
+  "online": true,
+  "players": {
+    "online": 2,
+    "max": 20,
+    "list": [
+      {
+        "name": "PlayerName",
+        "uuid": "00000000-0000-0000-0000-000000000000"
+      }
+    ]
+  },
+  "version": "1.21.4",
+  "motd": "Minecraft server",
+  "updatedAt": "2026-12-09T17:38:55.114Z"
+}
+```
 
 ### Configure
 
@@ -494,8 +515,9 @@ The script uses the following variables from `.env`:
 | `MC_PORT` | Minecraft Java server port, usually `25565`. |
 | `S3_BUCKET` | Name of the destination S3 bucket. |
 | `AWS_REGION` | AWS region of the S3 bucket. |
+| `STATUS_KEY` | Optional S3 object key for the status JSON. Defaults to `data/status.json`. |
 
-Set the EC2 instance's IAM role to allow `s3:PutObject` on `arn:aws:s3:::YOUR_BUCKET_NAME/data/status.json`. Do not add AWS access keys to `.env`; the AWS SDK uses the instance role.
+Set the EC2 instance's IAM role to allow `s3:PutObject` on `arn:aws:s3:::YOUR_BUCKET_NAME/data/status.json`. If `STATUS_KEY` is changed, update the IAM resource and permissions to use the configured key. Do not add AWS access keys to `.env`; the AWS SDK uses the instance role.
 
 ### Run once manually
 
