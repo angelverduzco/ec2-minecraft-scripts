@@ -166,7 +166,7 @@ cmd_add() {
 cmd_list() {
   echo ">> Mods in $MODS_DIR"
   ls -1S "$MODS_DIR"/*.jar 2>/dev/null | while read -r f; do printf '   %6s  %s\n' "$(du -h "$f" | cut -f1)" "$(basename "$f")"; done
-  echo; echo ">> Memory (current heap in 'start': $(grep -o '\-Xmx[0-9A-Za-z]*' "$SERVER_DIR/start" | head -1))"
+  echo; echo ">> Memory (heap of the running server: $(ps -eo args | grep -o -- '-Xmx[0-9A-Za-z]*' | head -1 || true))"
   free -m | awk 'NR<=2'
 }
 

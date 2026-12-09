@@ -17,7 +17,7 @@ A collection of scripts to install, maintain, and monitor a Minecraft Java serve
 
 ## Requirements
 
-- An Amazon Linux 2023 EC2 instance with `sudo` access. The server defaults to 3 GB of RAM (`-Xmx3G`), so use an instance with at least 4 GB.
+- An Amazon Linux 2023 EC2 instance with `sudo` access. The server heap is calculated on every start as the total RAM minus 1 GB (capped at 12 GB), so it adapts if you change the instance type. At least 2 GB of RAM is required and 4 GB or more is recommended. To set it manually, uncomment `MC_RAM` (e.g. `MC_RAM=5G`) in `/opt/minecraft/server/memory.conf` and run `sudo systemctl restart minecraft`.
 - A security group rule that allows inbound TCP traffic on port `25565`.
 - Git, to clone this repository.
 - For the stats sync and server status scripts: Node.js, an S3 bucket, and an IAM role attached to the instance.
