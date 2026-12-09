@@ -18,7 +18,7 @@
 # Client-only mods are skipped (they must not go on the server).
 
 # ============================ CONFIGURATION ============================
-MC_VERSION="1.21.1"
+MC_VERSION="${MC_VERSION:-1.21.1}"   # install-fabric.sh passes its own value through the environment
 SERVER_DIR=/opt/minecraft/server
 BOOT_TIMEOUT=240          # seconds to wait for the server to log "Done"
 # =======================================================================
