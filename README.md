@@ -10,7 +10,7 @@ A collection of scripts to install, maintain, and monitor a Minecraft Java serve
 | [`scripts/reset-world.sh`](#reset-the-world) | Backs up and regenerates the world, optionally with a given seed | `sudo` |
 | [`scripts/backups.sh`](#backups) | Creates, lists, and restores backups of the whole server directory, with optional S3 copy | `sudo` |
 | [`scripts/install-fabric.sh`](#install-fabric) | One-time conversion of the vanilla server to Fabric (installs Fabric API) | `sudo` |
-| [`scripts/mods.sh`](#add-and-manage-mods) | Day-to-day mod manager: adds mods (with backup), lists them, and builds a client mod pack | `sudo` |
+| [`scripts/mods.sh`](#add-and-manage-mods) | Day-to-day mod manager: adds and removes mods (with backup), lists them, and builds a client mod pack | `sudo` |
 | [`scripts/auto-shutdown.sh`](#auto-shutdown-when-the-server-is-idle) | Stops the server and powers off the instance after 30 minutes without players | `root` (cron) |
 | [`scripts/server-stats.js`](#sync-player-stats-to-s3) | Uploads player statistics to an S3 bucket as `stats.json` | `ec2-user` (cron) |
 | [`scripts/server-status.js`](#sync-server-status-to-s3) | Uploads the Minecraft server's live status and online players to S3 | `ec2-user` (cron) |
@@ -175,6 +175,7 @@ Clients need the same mods and the Fabric loader to join a modded server. Run th
 
 ```bash
 sudo ./scripts/mods.sh add <mod> [<mod> ...]    # backup + install mods + restart
+sudo ./scripts/mods.sh remove [--force] [--orphans] <mod> [<mod> ...]   # backup + remove mods + restart
 sudo ./scripts/mods.sh list                     # installed mods, sizes, and memory
 sudo ./scripts/mods.sh clientpack               # zip of the mods for the players
 ```
@@ -199,6 +200,28 @@ sudo ./scripts/mods.sh clientpack               # zip of the mods for the player
    ```bash
    sudo ./scripts/mods.sh clientpack
    ```
+
+### Remove a mod
+
+```bash
+sudo ./scripts/mods.sh remove waystones                  # by slug
+sudo ./scripts/mods.sh remove "Just Enough Items"        # by name (quote names with spaces)
+sudo ./scripts/mods.sh remove waystones-fabric-1.21.1-21.1.48.jar   # by jar name (see `mods.sh list`)
+```
+
+`<mod>` is matched against what is installed (name, slug, or `.jar` name), never searched on Modrinth. A part of a jar name works too if it matches a single jar. How `remove` works:
+
+1. Identifies the installed mods and their required dependencies by file hash (read-only; the server keeps running). If nothing matches, it exits without touching the server.
+2. A mod that another installed mod still requires is **skipped** and reported. Pass `--force` to remove it anyway (the dependent mod may then fail to start).
+3. Lists the dependencies that nothing needs anymore once the mods are gone (for example a library only the removed mod used). It asks whether to remove them too; pass `--orphans` to remove them without asking. Without a terminal it only lists them. Fabric API is never offered.
+4. Stops the server, creates a full backup with [`backups.sh create`](#backups) (if it fails, nothing is removed), deletes only the jars inside `mods/`, and starts the server again.
+
+Notes:
+
+- Mod settings in `config/` are kept, so re-adding the mod later restores them.
+- Removing a mod that added blocks, items, or terrain (for example a worldgen mod) can leave gaps in the existing world. Roll back with `sudo ./scripts/backups.sh restore <file>` if something looks wrong.
+- Players must remove the same jars from their launcher. Run `clientpack` again for a fresh zip.
+- Jars Modrinth does not know (local jars) can be removed by name, but their dependencies cannot be checked.
 
 #### Mods that are not on Modrinth
 
