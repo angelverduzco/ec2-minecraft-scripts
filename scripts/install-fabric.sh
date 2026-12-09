@@ -1,106 +1,78 @@
 #!/bin/bash
-# Converts an already installed vanilla server (/opt/minecraft/server) to Fabric + mods.
+# Converts an already installed vanilla server (/opt/minecraft/server) to Fabric.
+# Installs Fabric API (required by almost every Fabric mod) through mods.sh, which
+# takes a backup first. Add any other mod afterwards with: sudo ./mods.sh add <mod>
 # Usage:  sudo ./install-fabric.sh
+# Requires mods.sh and backups.sh in the same folder.
 
 # ============================ CONFIGURATION ============================
-MC_VERSION="1.21.1"      # Must match your current world's version (or the one you want if you are going to wipe it)
-SEED=""                  # Empty = leave the current seed untouched
-WIPE_WORLD="no"          # "yes" = back up and delete the world (required for a new seed / Tectonic terrain)
-
-MODS=(
-  "Tectonic"
-  "FallingTree"
-  "Snow! Real Magic!"
-  "Snowy Spirit"
-  "Infinite Trading"
-  "Just Enough Items"
-  "Immersive Paintings"
-  "Waystones"
-)
+MC_VERSION="${MC_VERSION:-1.21.1}"   # Must match your current world's version
 # =======================================================================
 
-set -u
+set -euo pipefail
+export MC_VERSION
 SERVER_DIR=/opt/minecraft/server
 MODS_DIR=$SERVER_DIR/mods
-UA="minecraft-ec2-upgrade-script"
+SERVICE=minecraft
+MODS_SCRIPT="$(dirname "$(readlink -f "$0")")/mods.sh"
+FABRIC_META=https://meta.fabricmc.net/v2/versions
 
-if [ "$(id -u)" -ne 0 ]; then echo "Run with sudo"; exit 1; fi
+die() { echo "ERROR: $*" >&2; exit 1; }
 
-yum install -y jq wget curl
+[ "$(id -u)" -eq 0 ] || die "Run with sudo: sudo $0"
+[ -f "$SERVER_DIR/server.jar" ] || die "$SERVER_DIR/server.jar does not exist; run install-server.sh first"
+[ -f "$MODS_SCRIPT" ] || die "Missing $MODS_SCRIPT (keep it next to this script)"
+
+# Install only what is missing. Amazon Linux 2023 ships curl-minimal, and asking dnf for "curl"
+# conflicts with it.
+for c in curl jq wget; do
+  command -v "$c" >/dev/null || dnf install -y "$c" >/dev/null
+done
+
+WAS_RUNNING=0
+if systemctl is-active --quiet "$SERVICE"; then WAS_RUNNING=1; fi
+
+restart_if_needed() {
+  if [ "$WAS_RUNNING" -eq 1 ]; then
+    echo ">> Starting the server"
+    systemctl start "$SERVICE"
+  fi
+}
 
 echo ">> Stopping the server"
-systemctl stop minecraft
+systemctl stop "$SERVICE"
 
-cd "$SERVER_DIR" || exit 1
+cd "$SERVER_DIR"
 
-# Back up the world and the vanilla jar
-if [ "$WIPE_WORLD" = "yes" ]; then
-  echo ">> Backing up and deleting the world"
-  tar czf "/opt/minecraft/world_backup_$(date +%Y%m%d_%H%M%S).tar.gz" world* 2>/dev/null
-  rm -rf world world_nether world_the_end
-fi
-mv -f server.jar server.vanilla.jar.bak
-
-# Fabric server as server.jar (start and systemd stay unchanged)
-LOADER_VERSION=$(curl -s https://meta.fabricmc.net/v2/versions/loader | jq -r 'map(select(.stable))[0].version')
-INSTALLER_VERSION=$(curl -s https://meta.fabricmc.net/v2/versions/installer | jq -r 'map(select(.stable))[0].version')
-wget -O server.jar "https://meta.fabricmc.net/v2/versions/loader/${MC_VERSION}/${LOADER_VERSION}/${INSTALLER_VERSION}/server/jar" \
-  || { echo "Fabric download failed; restoring vanilla jar"; mv -f server.vanilla.jar.bak server.jar; systemctl start minecraft; exit 1; }
-
-# Seed
-if [ -n "$SEED" ]; then
-  sed -i "s/^level-seed=.*/level-seed=${SEED}/" server.properties
+# Backup + Fabric API. mods.sh sees the server stopped, so it does not restart it.
+# This runs before the jar is touched, so the backup holds the untouched vanilla server.
+echo ">> Installing Fabric API (backup first)"
+if ! bash "$MODS_SCRIPT" add fabric-api || ! compgen -G "$MODS_DIR/fabric-api-*.jar" >/dev/null; then
+  restart_if_needed
+  die "Fabric API was not installed; the vanilla server was left unchanged"
 fi
 
-# Mods
-mkdir -p "$MODS_DIR"
-declare -A SEEN
+# Download the Fabric server jar to a temp file so a failure never leaves a broken server.jar
+echo ">> Downloading the Fabric server for Minecraft ${MC_VERSION}"
+LOADER_VERSION=$(curl -fsS "$FABRIC_META/loader" | jq -r 'map(select(.stable))[0].version')
+INSTALLER_VERSION=$(curl -fsS "$FABRIC_META/installer" | jq -r 'map(select(.stable))[0].version')
+if [ -z "$LOADER_VERSION" ] || [ "$LOADER_VERSION" = "null" ] || [ -z "$INSTALLER_VERSION" ] || [ "$INSTALLER_VERSION" = "null" ]; then
+  restart_if_needed
+  die "Could not get the Fabric loader/installer versions; the vanilla jar was left in place"
+fi
+if ! wget -q -O server.fabric.jar.tmp "$FABRIC_META/loader/${MC_VERSION}/${LOADER_VERSION}/${INSTALLER_VERSION}/server/jar"; then
+  rm -f server.fabric.jar.tmp
+  restart_if_needed
+  die "Fabric download failed; the vanilla jar was left in place"
+fi
 
-download_project() {
-  local id="$1" label="${2:-$1}"
-  [ -n "${SEEN[$id]:-}" ] && return
-  SEEN[$id]=1
-  local ver
-  ver=$(curl -s -A "$UA" -G "https://api.modrinth.com/v2/project/${id}/version" \
-        --data-urlencode "game_versions=[\"${MC_VERSION}\"]" \
-        --data-urlencode 'loaders=["fabric"]' \
-        | jq 'map(select(.version_type=="release"))[0] // .[0]')
-  if [ -z "$ver" ] || [ "$ver" = "null" ]; then
-    echo "WARNING: '${label}' has no version for Fabric ${MC_VERSION}. Skipping."
-    return
-  fi
-  local url
-  url=$(echo "$ver" | jq -r '.files | (map(select(.primary))[0] // .[0]) | .url')
-  echo "Downloading ${label}: ${url##*/}"
-  wget -q -P "$MODS_DIR" "$url"
-  local dep
-  for dep in $(echo "$ver" | jq -r '.dependencies[] | select(.dependency_type=="required") | .project_id // empty'); do
-    download_project "$dep"
-  done
-}
-
-download_by_name() {
-  local name="$1" pid
-  pid=$(curl -s -A "$UA" -G "https://api.modrinth.com/v2/search" \
-        --data-urlencode "query=${name}" \
-        --data-urlencode 'facets=[["project_type:mod"],["categories:fabric"]]' \
-        --data-urlencode 'limit=10' \
-        | jq -r --arg n "$name" '([.hits[] | select(.title | ascii_downcase == ($n | ascii_downcase))][0]
-                                  // [.hits[] | select(.title | ascii_downcase | startswith($n | ascii_downcase))][0]).project_id // empty')
-  if [ -z "$pid" ]; then
-    echo "WARNING: could not find '${name}' on Modrinth. Skipping."
-    return
-  fi
-  download_project "$pid" "$name"
-}
-
-download_project "fabric-api" "Fabric API"
-for m in "${MODS[@]}"; do
-  download_by_name "$m"
-done
+# Keep the original vanilla jar (never overwrite it if this script is re-run)
+[ -f server.vanilla.jar.bak ] || mv server.jar server.vanilla.jar.bak
+mv -f server.fabric.jar.tmp server.jar
 
 chown -R minecraft:minecraft /opt/minecraft/
 
 echo ">> Starting the server"
-systemctl start minecraft
-echo "Done. Check the startup with: sudo journalctl -u minecraft -f"
+systemctl start "$SERVICE"
+echo "Done. Check the startup with: sudo journalctl -u $SERVICE -f"
+echo "Add mods with: sudo $(dirname "$MODS_SCRIPT")/mods.sh add <mod>"

@@ -9,15 +9,15 @@ A collection of scripts to install, maintain, and monitor a Minecraft Java serve
 | [`scripts/install-server.sh`](#install-the-server) | Installs Java 21 and a vanilla Minecraft server as a `systemd` service | `sudo` |
 | [`scripts/reset-world.sh`](#reset-the-world) | Backs up and regenerates the world, optionally with a given seed | `sudo` |
 | [`scripts/backups.sh`](#backups) | Creates, lists, and restores backups of the whole server directory, with optional S3 copy | `sudo` |
-| [`scripts/install-fabric.sh`](#install-fabric-and-initial-mods) | One-time conversion of the vanilla server to Fabric, plus an initial set of mods from Modrinth | `sudo` |
-| [`scripts/mods.sh`](#add-and-manage-mods) | Day-to-day mod manager: adds mods (with backup), lists them, and builds a client mod pack | `sudo` |
+| [`scripts/install-fabric.sh`](#install-fabric) | One-time conversion of the vanilla server to Fabric (installs Fabric API) | `sudo` |
+| [`scripts/mods.sh`](#add-and-manage-mods) | Day-to-day mod manager: adds and removes mods (with backup), lists them, and builds a client mod pack | `sudo` |
 | [`scripts/auto-shutdown.sh`](#auto-shutdown-when-the-server-is-idle) | Stops the server and powers off the instance after 30 minutes without players | `root` (cron) |
 | [`scripts/server-stats.js`](#sync-player-stats-to-s3) | Uploads player statistics to an S3 bucket as `stats.json` | `ec2-user` (cron) |
 | [`scripts/server-status.js`](#sync-server-status-to-s3) | Queries the Minecraft server directly over TCP and uploads its live status and online players to S3 | `ec2-user` (cron) |
 
 ## Requirements
 
-- An Amazon Linux 2023 EC2 instance with `sudo` access. The server defaults to 3 GB of RAM (`-Xmx3G`), so use an instance with at least 4 GB.
+- An Amazon Linux 2023 EC2 instance with `sudo` access. The server heap is calculated on every start as the total RAM minus 1 GB (capped at 12 GB), so it adapts if you change the instance type. At least 2 GB of RAM is required and 4 GB or more is recommended. To set it manually, uncomment `MC_RAM` (e.g. `MC_RAM=5G`) in `/opt/minecraft/server/memory.conf` and run `sudo systemctl restart minecraft`.
 - A security group rule that allows inbound TCP traffic on port `25565`.
 - Git, to clone this repository.
 - For the stats sync and server status scripts: Node.js, an S3 bucket, and an IAM role attached to the instance.
@@ -157,31 +157,25 @@ To run a daily backup from root's cron (`sudo crontab -e`):
 
 The server is offline while the backup runs. Avoid scheduling it close to the auto-shutdown check, and note that it will not start a server that was already stopped.
 
-## Install Fabric and initial mods
+## Install Fabric
 
-`scripts/install-fabric.sh` converts an already installed vanilla server to [Fabric](https://fabricmc.net/) and downloads the mods listed in the script, plus their required dependencies, from [Modrinth](https://modrinth.com/). The Fabric jar replaces `server.jar`, so the `start` script and the `systemd` service do not change. The original jar is kept as `server.vanilla.jar.bak`.
+`scripts/install-fabric.sh` converts an already installed vanilla server to [Fabric](https://fabricmc.net/). The Fabric jar replaces `server.jar`, so the `start` script and the `systemd` service do not change. The original jar is kept as `server.vanilla.jar.bak`. It also installs [Fabric API](https://modrinth.com/mod/fabric-api), which almost every Fabric mod requires, through [`mods.sh`](#add-and-manage-mods); that takes a backup first, so the backup holds the untouched vanilla server. If anything fails before the jar is replaced, the vanilla server is left as it was. It needs `mods.sh` and `backups.sh` in the same folder.
 
-Edit the configuration block at the top of the script before running it:
-
-| Variable | Purpose |
-| --- | --- |
-| `MC_VERSION` | Minecraft version to use. It must match your current world unless you wipe it. |
-| `SEED` | New world seed. Leave empty to keep the current one. |
-| `WIPE_WORLD` | `"yes"` backs up and deletes the world (needed for a new seed or terrain mods). Default is `"no"`. |
-| `MODS` | List of mod names to look up on Modrinth. Mods without a Fabric build for `MC_VERSION` are skipped with a warning. |
+The Minecraft version is set by `MC_VERSION` at the top of the script (default `1.21.1`) and must match your current world. You can also pass it as an environment variable, and it is forwarded to `mods.sh`:
 
 ```bash
-sudo ./scripts/install-fabric.sh
+sudo MC_VERSION=1.21.1 ./scripts/install-fabric.sh
 ```
 
-Clients need the same mods and the Fabric loader to join a modded server. Back up the world before running this script, and review the output for skipped mods. Run it once; to add more mods later, use [`mods.sh`](#add-and-manage-mods).
+Clients need the same mods and the Fabric loader to join a modded server. Run the script once, then add mods with [`mods.sh`](#add-and-manage-mods). To change the seed or wipe the world (for example for terrain mods), use [`reset-world.sh`](#reset-the-world).
 
 ## Add and manage mods
 
-`scripts/mods.sh` adds and manages mods on a server that already runs Fabric (run [`install-fabric.sh`](#install-fabric-and-initial-mods) first). It needs `backups.sh` in the same folder. The Minecraft version is set by `MC_VERSION` at the top of the script; keep it equal to the one in `install-fabric.sh`.
+`scripts/mods.sh` adds and manages mods on a server that already runs Fabric (run [`install-fabric.sh`](#install-fabric) first). It needs `backups.sh` in the same folder. The Minecraft version is set by `MC_VERSION` at the top of the script (or the `MC_VERSION` environment variable); keep it equal to the one used with `install-fabric.sh`.
 
 ```bash
 sudo ./scripts/mods.sh add <mod> [<mod> ...]    # backup + install mods + restart
+sudo ./scripts/mods.sh remove [--force] [--orphans] <mod> [<mod> ...]   # backup + remove mods + restart
 sudo ./scripts/mods.sh list                     # installed mods, sizes, and memory
 sudo ./scripts/mods.sh clientpack               # zip of the mods for the players
 ```
@@ -206,6 +200,28 @@ sudo ./scripts/mods.sh clientpack               # zip of the mods for the player
    ```bash
    sudo ./scripts/mods.sh clientpack
    ```
+
+### Remove a mod
+
+```bash
+sudo ./scripts/mods.sh remove waystones                  # by slug
+sudo ./scripts/mods.sh remove "Just Enough Items"        # by name (quote names with spaces)
+sudo ./scripts/mods.sh remove waystones-fabric-1.21.1-21.1.48.jar   # by jar name (see `mods.sh list`)
+```
+
+`<mod>` is matched against what is installed (name, slug, or `.jar` name), never searched on Modrinth. A part of a jar name works too if it matches a single jar. How `remove` works:
+
+1. Identifies the installed mods and their required dependencies by file hash (read-only; the server keeps running). If nothing matches, it exits without touching the server.
+2. A mod that another installed mod still requires is **skipped** and reported. Pass `--force` to remove it anyway (the dependent mod may then fail to start).
+3. Lists the dependencies that nothing needs anymore once the mods are gone (for example a library only the removed mod used). It asks whether to remove them too; pass `--orphans` to remove them without asking. Without a terminal it only lists them. Fabric API is never offered.
+4. Stops the server, creates a full backup with [`backups.sh create`](#backups) (if it fails, nothing is removed), deletes only the jars inside `mods/`, and starts the server again.
+
+Notes:
+
+- Mod settings in `config/` are kept, so re-adding the mod later restores them.
+- Removing a mod that added blocks, items, or terrain (for example a worldgen mod) can leave gaps in the existing world. Roll back with `sudo ./scripts/backups.sh restore <file>` if something looks wrong.
+- Players must remove the same jars from their launcher. Run `clientpack` again for a fresh zip.
+- Jars Modrinth does not know (local jars) can be removed by name, but their dependencies cannot be checked.
 
 #### Mods that are not on Modrinth
 
@@ -578,7 +594,7 @@ The next cron run uses the updated stats script. No Minecraft server restart is 
 
 ## Safety notes
 
-- `reset-world.sh` and `install-fabric.sh` (with `WIPE_WORLD="yes"`) delete the current world. Both save a backup first, but confirm it exists before relying on it, and keep copies off the instance (for example in S3).
+- `reset-world.sh` deletes the current world. It saves a backup first, but confirm it exists before relying on it, and keep copies off the instance (for example in S3).
 - `auto-shutdown.sh` powers off the machine. Do not run it by hand while you are working on the server, and remove its cron entry if you need the instance to stay up (for example during maintenance).
 - Try changes on a throwaway instance or a copy of the world before running them on the production server.
 - Only download server jars and mods from official sources over HTTPS.

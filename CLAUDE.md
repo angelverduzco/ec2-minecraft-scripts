@@ -16,8 +16,8 @@ A collection of scripts that automate actions on a Minecraft Java server. The ta
 - `scripts/install-server.sh`: Installs Corretto 21, downloads the server jar, creates the `minecraft` user, and sets up the `minecraft.service` systemd unit.
 - `scripts/reset-world.sh`: Stops the server, backs up the world to `/opt/minecraft/backups`, deletes it, optionally sets a seed, and restarts.
 - `scripts/backups.sh`: `create|list|restore` full backups of `/opt/minecraft/server` to `/opt/minecraft/backups` (keeps the newest 5). Optional S3 copy via the `S3_BUCKET` env var (never hardcode the bucket).
-- `scripts/install-fabric.sh`: One-time conversion of the vanilla server to Fabric, plus an initial mod list from Modrinth.
-- `scripts/mods.sh`: Day-to-day mod manager (`add|list|clientpack`). `add` runs `backups.sh create` first, so both must stay in the same folder.
+- `scripts/install-fabric.sh`: One-time conversion of the vanilla server to Fabric. Installs only Fabric API (via `mods.sh add`, which takes a backup first); every other mod goes through `mods.sh`.
+- `scripts/mods.sh`: Day-to-day mod manager (`add|remove|list|clientpack`). `add` and `remove` run `backups.sh create` first, so both must stay in the same folder.
 - `scripts/auto-shutdown.sh`: Run from root's cron (every 10 min). After `MAX_CHECKS` (3) consecutive checks with no connections on port 25565 (30 min), stops `minecraft.service` and powers off the instance. Installed to `/usr/local/bin/mc-auto-shutdown.sh`.
 - `README.md`: Setup and usage instructions for the stats sync (EC2, NVM, cron, IAM).
 
